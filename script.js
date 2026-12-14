@@ -1,10 +1,10 @@
 
 /* Rose Romance Date Invitation
-   Demo version: data is saved in this browser only.
+   Appwrite version: invitations and guest replies are stored online.
 */
 "use strict";
 
-const DATA_KEY = "roseMomentsData_v1";
+const API_URL = "https://date-invitation.sfo.appwrite.run";
 const PROFILE_KEY = "roseMomentsProfile_v1";
 
 const $ = id => document.getElementById(id);
@@ -40,42 +40,6 @@ function showScreen(id) {
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
-function readData() {
-  try {
-    const data = JSON.parse(
-      localStorage.getItem(DATA_KEY) || '{"invitations":[]}'
-    );
-
-    return data && Array.isArray(data.invitations)
-      ? data
-      : { invitations: [] };
-  } catch {
-    return { invitations: [] };
-  }
-}
-
-function writeData(data) {
-  try {
-    localStorage.setItem(DATA_KEY, JSON.stringify(data));
-    return true;
-  } catch {
-    alert(
-      "Your browser storage is full. Please remove older invitations and try again."
-    );
-    return false;
-  }
-}
-
-function escapeHTML(value) {
-  return String(value ?? "").replace(/[&<>"']/g, character => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;"
-  })[character]);
-}
-
 function makeId() {
   if (window.crypto && crypto.randomUUID) {
     return crypto.randomUUID().replaceAll("-", "").slice(0, 16);
@@ -98,8 +62,65 @@ function invitationURL(invitation) {
   return url.toString();
 }
 
-function findInvitation(id) {
-  return readData().invitations.find(invitation => invitation.id === id);
+function escapeHTML(value) {
+  return String(value ?? "").replace(/[&<>"']/g, character => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  })[character]);
+}
+
+async function apiRequest(path, options = {}) {
+  const response = await fetch(`${API_URL}${path}`, {
+    method: options.method || "GET",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: options.body ? JSON.stringify(options.body) : undefined
+  });
+
+  let result;
+
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error("Server returned an invalid response.");
+  }
+
+  if (!response.ok || result.success === false) {
+    throw new Error(result.message || "Something went wrong.");
+  }
+
+  return result;
+}
+
+function decodeInvitation(row) {
+  let details = {};
+
+  try {
+    details = JSON.parse(row.questions || "{}");
+  } catch {
+    details = {};
+  }
+
+  return {
+    id: row.inviteCode,
+    ownerId: row.ownerId,
+    ownerName: row.invitationOwner || "",
+    ownerPhone: row.ownerPhone || "",
+    title: row.title || "",
+    message: details.message || "",
+    questions: Array.isArray(details.questions)
+      ? details.questions
+      : [],
+    replies: Array.isArray(details.replies)
+      ? details.replies
+      : [],
+    created: row.createdAt || row.$createdAt,
+    rowId: row.$id
+  };
 }
 
 function setProfile(name, phone) {
@@ -118,88 +139,111 @@ function setProfile(name, phone) {
   renderDashboard();
 }
 
-function renderDashboard() {
+async function renderDashboard() {
   if (!me) {
     showScreen("home");
     return;
   }
 
   $("displayName").textContent = me.name;
-  renderInvitations();
   showScreen("dashboard");
+  await renderInvitations();
 }
 
-function renderInvitations() {
-  const data = readData();
-
-  const mine = data.invitations.filter(
-    invitation => invitation.ownerId === me?.id
-  );
-
-  $("inviteCount").textContent = mine.length;
-
-  $("replyCount").textContent = mine.reduce(
-    (total, invitation) => total + (invitation.replies || []).length,
-    0
-  );
-
+async function renderInvitations() {
   const host = $("cards");
 
-  if (!mine.length) {
+  host.innerHTML = `
+    <div class="empty-state">
+      <span>♡</span>
+      <h3>Loading your stories...</h3>
+      <p>Please wait a moment.</p>
+    </div>
+  `;
+
+  try {
+    const result = await apiRequest(
+      `/list?ownerId=${encodeURIComponent(me.id)}`
+    );
+
+    const mine = (result.invitations || []).map(decodeInvitation);
+
+    $("inviteCount").textContent = mine.length;
+
+    $("replyCount").textContent = mine.reduce(
+      (total, invitation) => total + invitation.replies.length,
+      0
+    );
+
+    if (!mine.length) {
+      host.innerHTML = `
+        <div class="empty-state">
+          <span>♡</span>
+          <h3>Your story starts here</h3>
+          <p>Create your first invitation and it will appear here.</p>
+        </div>
+      `;
+      return;
+    }
+
+    host.innerHTML = mine.slice().reverse().map(invitation => `
+      <article class="invite-card">
+        <div class="invite-card-top">
+          <small>${invitation.replies.length} REPLIES</small>
+          <small>${escapeHTML(
+            new Date(invitation.created).toLocaleDateString()
+          )}</small>
+        </div>
+
+        <h3>${escapeHTML(invitation.title)}</h3>
+
+        <p>${escapeHTML(
+          invitation.message || "A little moment made personal."
+        )}</p>
+
+        <div class="card-actions">
+          <button class="btn btn-primary" data-copy="${escapeHTML(invitation.id)}">
+            Copy link ↗
+          </button>
+
+          <button class="btn btn-ghost" data-preview="${escapeHTML(invitation.id)}">
+            Preview
+          </button>
+        </div>
+
+        ${invitation.replies.map(reply => `
+          <div class="reply-card">
+            <strong>♡ ${escapeHTML(reply.guestName || reply.name)}</strong>
+
+            <p>
+              ${Object.entries(reply.answers || {}).map(([key, value]) => `
+                <b>${escapeHTML(key)}:</b> ${escapeHTML(value || "—")}
+              `).join("<br>")}
+            </p>
+
+            <p>${escapeHTML(
+              reply.confirmedAt || reply.at
+                ? new Date(reply.confirmedAt || reply.at).toLocaleString()
+                : ""
+            )}</p>
+          </div>
+        `).join("")}
+      </article>
+    `).join("");
+
+  } catch (error) {
     host.innerHTML = `
       <div class="empty-state">
         <span>♡</span>
-        <h3>Your story starts here</h3>
-        <p>Create your first invitation and it will appear here.</p>
+        <h3>Couldn't load your invitations</h3>
+        <p>${escapeHTML(error.message)}</p>
+        <button class="btn btn-primary" id="retryLoad">Try again</button>
       </div>
     `;
-    return;
+
+    $("inviteCount").textContent = "0";
+    $("replyCount").textContent = "0";
   }
-
-  host.innerHTML = mine.slice().reverse().map(invitation => `
-    <article class="invite-card">
-      <div class="invite-card-top">
-        <small>${(invitation.replies || []).length} REPLIES</small>
-        <small>${escapeHTML(
-          new Date(invitation.created).toLocaleDateString()
-        )}</small>
-      </div>
-
-      <h3>${escapeHTML(invitation.title)}</h3>
-
-      <p>${escapeHTML(
-        invitation.message || "A little moment made personal."
-      )}</p>
-
-      <div class="card-actions">
-        <button class="btn btn-primary" data-copy="${escapeHTML(invitation.id)}">
-          Copy link ↗
-        </button>
-
-        <button class="btn btn-ghost" data-preview="${escapeHTML(invitation.id)}">
-          Preview
-        </button>
-
-        <button class="btn btn-ghost" data-delete="${escapeHTML(invitation.id)}">
-          Delete
-        </button>
-      </div>
-
-      ${(invitation.replies || []).map(reply => `
-        <div class="reply-card">
-          <strong>♡ ${escapeHTML(reply.name)}</strong>
-
-          <p>
-            ${Object.entries(reply.answers || {}).map(([key, value]) => `
-              <b>${escapeHTML(key)}:</b> ${escapeHTML(value || "—")}
-            `).join("<br>")}
-          </p>
-
-          <p>${escapeHTML(new Date(reply.at).toLocaleString())}</p>
-        </div>
-      `).join("")}
-    </article>
-  `).join("");
 }
 
 function getLines(id) {
@@ -210,8 +254,13 @@ function getLines(id) {
     .slice(0, 12);
 }
 
-function buildInvitation(event) {
+async function buildInvitation(event) {
   event.preventDefault();
+
+  if (!me) {
+    showScreen("home");
+    return;
+  }
 
   const questions = [];
 
@@ -235,26 +284,9 @@ function buildInvitation(event) {
   };
 
   try {
-    addChoice(
-      "usePlace",
-      "Place",
-      "Where would you like to go?",
-      "places"
-    );
-
-    addChoice(
-      "useFood",
-      "Food",
-      "What sounds good to eat?",
-      "foods"
-    );
-
-    addChoice(
-      "useTravel",
-      "Transport",
-      "How should we get there?",
-      "travels"
-    );
+    addChoice("usePlace", "Place", "Where would you like to go?", "places");
+    addChoice("useFood", "Food", "What sounds good to eat?", "foods");
+    addChoice("useTravel", "Transport", "How should we get there?", "travels");
   } catch (error) {
     $("builderMessage").textContent = error.message;
     return;
@@ -290,29 +322,41 @@ function buildInvitation(event) {
     return;
   }
 
-  const invitation = {
-    id: makeId(),
-    ownerId: me.id,
-    ownerName: me.name,
-    title: $("title").value.trim(),
-    message: $("message").value.trim(),
-    questions,
-    replies: [],
-    created: new Date().toISOString()
-  };
+  const title = $("title").value.trim();
+  const message = $("message").value.trim();
 
-  const data = readData();
-  data.invitations.push(invitation);
+  if (!title) {
+    $("builderMessage").textContent = "Please enter an invitation title.";
+    return;
+  }
 
-  if (!writeData(data)) return;
+  $("builderMessage").textContent = "Creating your invitation...";
 
-  activeInvite = invitation;
+  try {
+    const result = await apiRequest("/create", {
+      method: "POST",
+      body: {
+        ownerId: me.id,
+        ownerName: me.name,
+        ownerPhone: me.phone,
+        title,
+        message,
+        questions
+      }
+    });
 
-  $("url").value = invitationURL(invitation);
-  $("copyMessage").textContent = "";
-  $("builderMessage").textContent = "";
+    activeInvite = decodeInvitation(result.invitation);
 
-  showScreen("link");
+    $("url").value = invitationURL(activeInvite);
+    $("copyMessage").textContent = "";
+    $("builderMessage").textContent = "";
+
+    showScreen("link");
+
+  } catch (error) {
+    $("builderMessage").textContent =
+      `Couldn't create invitation: ${error.message}`;
+  }
 }
 
 async function copyText(value, statusElement) {
@@ -348,6 +392,14 @@ async function copyText(value, statusElement) {
         : "Please select and copy the link manually.";
     }
   }
+}
+
+async function loadInvitation(inviteCode) {
+  const result = await apiRequest(
+    `/get?inviteCode=${encodeURIComponent(inviteCode)}`
+  );
+
+  return decodeInvitation(result.invitation);
 }
 
 function openGuest(invitation) {
@@ -485,51 +537,50 @@ function getCurrentAnswer() {
   return true;
 }
 
-function finishGuest() {
-  const data = readData();
+async function finishGuest() {
+  $("next").disabled = true;
 
-  const invitation = data.invitations.find(
-    item => item.id === activeInvite.id
-  );
-
-  if (invitation) {
-    invitation.replies = invitation.replies || [];
-
-    invitation.replies.push({
-      name: guestName,
-      answers: { ...answers },
-      at: new Date().toISOString()
+  try {
+    await apiRequest("/reply", {
+      method: "POST",
+      body: {
+        inviteCode: activeInvite.id,
+        guestName,
+        answers
+      }
     });
 
-    writeData(data);
+    $("progressBar").style.width = "100%";
+    $("progressPercent").textContent = "100%";
+    $("progressText").textContent = "ALL DONE";
+
+    $("question").innerHTML = "";
+    $("guestActions").hidden = true;
+    $("final").hidden = false;
+
+    $("final").innerHTML = `
+      <div class="final-flower">💐</div>
+      <h2>It's a date, ${escapeHTML(guestName)}!</h2>
+      <p>Thank you for making this little moment special. ♡</p>
+
+      <div class="reply-summary">
+        ${Object.entries(answers).map(([key, value]) => `
+          <p><b>${escapeHTML(key)}:</b> ${escapeHTML(value)}</p>
+        `).join("")}
+      </div>
+
+      <p>
+        Here's to good company, little surprises, and a memory worth keeping.
+      </p>
+    `;
+
+  } catch (error) {
+    alert(`Your answers couldn't be saved: ${error.message}`);
+    $("next").disabled = false;
   }
-
-  $("progressBar").style.width = "100%";
-  $("progressPercent").textContent = "100%";
-  $("progressText").textContent = "ALL DONE";
-
-  $("question").innerHTML = "";
-  $("guestActions").hidden = true;
-  $("final").hidden = false;
-
-  $("final").innerHTML = `
-    <div class="final-flower">💐</div>
-    <h2>It's a date, ${escapeHTML(guestName)}!</h2>
-    <p>Thank you for making this little moment special. ♡</p>
-
-    <div class="reply-summary">
-      ${Object.entries(answers).map(([key, value]) => `
-        <p><b>${escapeHTML(key)}:</b> ${escapeHTML(value)}</p>
-      `).join("")}
-    </div>
-
-    <p>
-      Here's to good company, little surprises, and a memory worth keeping.
-    </p>
-  `;
 }
 
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
   try {
     me = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null");
   } catch {
@@ -567,19 +618,29 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  $("cards").addEventListener("click", event => {
+  $("cards").addEventListener("click", async event => {
     const copyButton = event.target.closest("[data-copy]");
     const previewButton = event.target.closest("[data-preview]");
-    const deleteButton = event.target.closest("[data-delete]");
+    const retryButton = event.target.closest("#retryLoad");
+
+    if (retryButton) {
+      renderInvitations();
+      return;
+    }
 
     if (copyButton) {
-      const invitation = findInvitation(copyButton.dataset.copy);
+      const invitation = await loadInvitation(copyButton.dataset.copy)
+        .catch(() => null);
 
       if (invitation) {
         copyText(invitationURL(invitation), $("builderMessage"));
+      } else {
+        $("builderMessage").textContent = "Couldn't load that invitation.";
       }
+
     } else if (previewButton) {
-      const invitation = findInvitation(previewButton.dataset.preview);
+      const invitation = await loadInvitation(previewButton.dataset.preview)
+        .catch(() => null);
 
       if (invitation) {
         window.open(
@@ -588,18 +649,6 @@ document.addEventListener("DOMContentLoaded", () => {
           "noopener,noreferrer"
         );
       }
-    } else if (
-      deleteButton &&
-      confirm("Delete this invitation and its replies from this browser?")
-    ) {
-      const data = readData();
-
-      data.invitations = data.invitations.filter(
-        invitation => invitation.id !== deleteButton.dataset.delete
-      );
-
-      writeData(data);
-      renderInvitations();
     }
   });
 
@@ -627,14 +676,14 @@ document.addEventListener("DOMContentLoaded", () => {
     renderQuestion();
   });
 
-  $("next").addEventListener("click", () => {
+  $("next").addEventListener("click", async () => {
     if (!getCurrentAnswer()) return;
 
     if (questionIndex < activeInvite.questions.length - 1) {
       questionIndex++;
       renderQuestion();
     } else {
-      finishGuest();
+      await finishGuest();
     }
   });
 
@@ -653,17 +702,18 @@ document.addEventListener("DOMContentLoaded", () => {
   const inviteId = new URLSearchParams(location.search).get("invite");
 
   if (inviteId) {
-    const invitation = findInvitation(inviteId);
+    showScreen("missing");
 
-    if (invitation) {
+    try {
+      const invitation = await loadInvitation(inviteId);
       openGuest(invitation);
-    } else {
+    } catch {
       showScreen("missing");
     }
+
   } else if (me) {
-    renderDashboard();
+    await renderDashboard();
   } else {
     showScreen("home");
   }
 });
-
