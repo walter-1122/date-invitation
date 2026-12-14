@@ -26,7 +26,9 @@ export default async ({ req, res, log, error }) => {
 
     const tablesDB = new TablesDB(client);
 
-    const body = req.bodyJson || {};
+    const body = req.method === "POST"
+  ? (req.bodyJson || {})
+  : {};
     const path = req.path || "/";
     const query = req.query || {};
 
