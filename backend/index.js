@@ -213,12 +213,23 @@ export default async ({ req, res, log, error }) => {
       message: "Date Invitation API is running"
     });
 
-  } catch (err) {
-    error(err.message);
+    } catch (err) {
+    log("APPWRITE FUNCTION ERROR");
+    log("Message: " + (err?.message || "Unknown error"));
+    log("Name: " + (err?.name || "Unknown"));
+    log("Stack: " + (err?.stack || "No stack available"));
+    log("Cause: " + (err?.cause?.message || "No cause available"));
+
+    error(JSON.stringify({
+      message: err?.message,
+      name: err?.name,
+      cause: err?.cause?.message,
+      stack: err?.stack
+    }));
 
     return send({
       success: false,
-      message: err.message || "Something went wrong"
+      message: err?.message || "Something went wrong"
     }, 500);
   }
 };
