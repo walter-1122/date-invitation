@@ -19,6 +19,49 @@ export default async ({ req, res, log, error }) => {
       return send({ success: true });
     }
 
+    const path = req.path || "/";
+    const query = req.query || {};
+
+    // CONNECTION DIAGNOSTIC
+    if (req.method === "GET" && path.endsWith("/ping")) {
+      const endpoint = process.env.APPWRITE_ENDPOINT;
+
+      if (!endpoint) {
+        return send({
+          success: false,
+          stage: "configuration",
+          message: "APPWRITE_ENDPOINT is missing"
+        }, 500);
+      }
+
+      try {
+        const response = await fetch(
+          `${endpoint.replace(/\/$/, "")}/health/version`
+        );
+
+        const responseText = await response.text();
+
+        return send({
+          success: response.ok,
+          stage: "direct_connection",
+          httpStatus: response.status,
+          appwriteResponse: responseText
+        }, response.ok ? 200 : 502);
+
+      } catch (err) {
+        log("PING CONNECTION ERROR: " + (err?.message || "Unknown"));
+
+        return send({
+          success: false,
+          stage: "direct_connection",
+          errorName: err?.name || "Unknown",
+          message: err?.message || "Connection failed",
+          cause: err?.cause?.message || null
+        }, 502);
+      }
+    }
+
+    // APPWRITE SDK CONNECTION
     const client = new Client()
       .setEndpoint(process.env.APPWRITE_ENDPOINT)
       .setProject(process.env.APPWRITE_PROJECT_ID)
@@ -27,10 +70,8 @@ export default async ({ req, res, log, error }) => {
     const tablesDB = new TablesDB(client);
 
     const body = req.method === "POST"
-  ? (req.bodyJson || {})
-  : {};
-    const path = req.path || "/";
-    const query = req.query || {};
+      ? (req.bodyJson || {})
+      : {};
 
     // CREATE INVITATION
     if (req.method === "POST" && path.endsWith("/create")) {
@@ -87,7 +128,9 @@ export default async ({ req, res, log, error }) => {
       const result = await tablesDB.listRows({
         databaseId: DATABASE_ID,
         tableId: TABLE_ID,
-        queries: [Query.equal("inviteCode", String(inviteCode))],
+        queries: [
+          Query.equal("inviteCode", String(inviteCode))
+        ],
         total: false
       });
 
@@ -130,7 +173,9 @@ export default async ({ req, res, log, error }) => {
       const result = await tablesDB.listRows({
         databaseId: DATABASE_ID,
         tableId: TABLE_ID,
-        queries: [Query.equal("inviteCode", String(body.inviteCode))],
+        queries: [
+          Query.equal("inviteCode", String(body.inviteCode))
+        ],
         total: false
       });
 
@@ -213,7 +258,7 @@ export default async ({ req, res, log, error }) => {
       message: "Date Invitation API is running"
     });
 
-    } catch (err) {
+  } catch (err) {
     log("APPWRITE FUNCTION ERROR");
     log("Message: " + (err?.message || "Unknown error"));
     log("Name: " + (err?.name || "Unknown"));
@@ -229,7 +274,9 @@ export default async ({ req, res, log, error }) => {
 
     return send({
       success: false,
-      message: err?.message || "Something went wrong"
+      message: err?.message || "Something went wrong",
+      errorName: err?.name || "Unknown",
+      cause: err?.cause?.message || null
     }, 500);
   }
 };
