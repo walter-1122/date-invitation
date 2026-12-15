@@ -22,40 +22,93 @@ export default async ({ req, res, log, error }) => {
     const path = req.path || "/";
     const query = req.query || {};
 
-    // CONNECTION DIAGNOSTIC
+    // CONNECTION AND DATABASE DIAGNOSTIC
     if (req.method === "GET" && path.endsWith("/ping")) {
       const endpoint = process.env.APPWRITE_ENDPOINT;
+      const projectId = process.env.APPWRITE_PROJECT_ID;
+      const apiKey = process.env.APPWRITE_API_KEY;
 
-      if (!endpoint) {
+      if (!endpoint || !projectId || !apiKey) {
         return send({
           success: false,
           stage: "configuration",
-          message: "APPWRITE_ENDPOINT is missing"
+          endpointConfigured: Boolean(endpoint),
+          projectIdConfigured: Boolean(projectId),
+          apiKeyConfigured: Boolean(apiKey),
+          message: "One or more environment variables are missing"
         }, 500);
       }
 
+      // TEST 1: DIRECT APPWRITE CONNECTION
+      let response;
+
       try {
-        const response = await fetch(
+        response = await fetch(
           `${endpoint.replace(/\/$/, "")}/health/version`
         );
-
-        const responseText = await response.text();
-
-        return send({
-          success: response.ok,
-          stage: "direct_connection",
-          httpStatus: response.status,
-          appwriteResponse: responseText
-        }, response.ok ? 200 : 502);
-
       } catch (err) {
-        log("PING CONNECTION ERROR: " + (err?.message || "Unknown"));
+        log("DIRECT CONNECTION ERROR: " + (err?.message || "Unknown"));
 
         return send({
           success: false,
           stage: "direct_connection",
           errorName: err?.name || "Unknown",
           message: err?.message || "Connection failed",
+          cause: err?.cause?.message || null
+        }, 502);
+      }
+
+      const responseText = await response.text();
+
+      if (!response.ok) {
+        return send({
+          success: false,
+          stage: "direct_connection",
+          httpStatus: response.status,
+          appwriteResponse: responseText
+        }, 502);
+      }
+
+      // TEST 2: TABLESDB SDK DATABASE READ
+      try {
+        const client = new Client()
+          .setEndpoint(endpoint)
+          .setProject(projectId)
+          .setKey(apiKey);
+
+        const tablesDB = new TablesDB(client);
+
+        const result = await tablesDB.listRows({
+          databaseId: DATABASE_ID,
+          tableId: TABLE_ID,
+          queries: [Query.limit(1)],
+          total: false
+        });
+
+        return send({
+          success: true,
+          stage: "database_connection",
+          directConnection: "successful",
+          databaseConnection: "successful",
+          rowsReturned: result.rows.length,
+          appwriteVersion: responseText
+        });
+
+      } catch (err) {
+        log("DATABASE DIAGNOSTIC ERROR");
+        log("Message: " + (err?.message || "Unknown"));
+        log("Name: " + (err?.name || "Unknown"));
+        log("Cause: " + (err?.cause?.message || "No cause"));
+        log("Stack: " + (err?.stack || "No stack"));
+
+        return send({
+          success: false,
+          stage: "database_connection",
+          directConnection: "successful",
+          errorName: err?.name || "Unknown",
+          message: err?.message || "Database request failed",
+          code: err?.code || null,
+          type: err?.type || null,
           cause: err?.cause?.message || null
         }, 502);
       }
@@ -268,6 +321,8 @@ export default async ({ req, res, log, error }) => {
     error(JSON.stringify({
       message: err?.message,
       name: err?.name,
+      code: err?.code,
+      type: err?.type,
       cause: err?.cause?.message,
       stack: err?.stack
     }));
@@ -276,6 +331,8 @@ export default async ({ req, res, log, error }) => {
       success: false,
       message: err?.message || "Something went wrong",
       errorName: err?.name || "Unknown",
+      code: err?.code || null,
+      type: err?.type || null,
       cause: err?.cause?.message || null
     }, 500);
   }
