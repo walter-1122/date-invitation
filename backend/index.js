@@ -110,7 +110,7 @@ export default async ({ req, res, log, error }) => {
           code: err?.code || null,
           type: err?.type || null,
           cause: err?.cause?.message || null
-        }, 502);
+        }, 200);
       }
     }
 
