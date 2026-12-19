@@ -87,7 +87,7 @@ export default async ({ req, res, log, error }) => {
         const versionResponse = await fetch(`${endpoint}/health/version`);
         const version = await versionResponse.json();
 
-        const result = await listRows(["limit(1)"]);
+        const result = await listRows([]);
 
         return send({
           success: true,
