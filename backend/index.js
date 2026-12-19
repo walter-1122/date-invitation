@@ -1,6 +1,4 @@
 
-import { Client, TablesDB, ID, Query } from "node-appwrite";
-
 const DATABASE_ID = "6adbb0f80030315de2ad";
 const TABLE_ID = "6adbb15b000c61009652";
 
@@ -14,117 +12,102 @@ export default async ({ req, res, log, error }) => {
   const send = (data, status = 200) =>
     res.json(data, status, headers);
 
+  const endpoint = (process.env.APPWRITE_ENDPOINT || "").replace(/\/$/, "");
+  const projectId = process.env.APPWRITE_PROJECT_ID;
+  const apiKey = process.env.APPWRITE_API_KEY;
+
+  const api = async (path, method = "GET", body = null) => {
+    const options = {
+      method,
+      headers: {
+        "X-Appwrite-Project": projectId,
+        "X-Appwrite-Key": apiKey,
+        "Content-Type": "application/json"
+      }
+    };
+
+    if (body !== null) {
+      options.body = JSON.stringify(body);
+    }
+
+    const response = await fetch(`${endpoint}${path}`, options);
+    const text = await response.text();
+
+    let data;
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { message: text };
+    }
+
+    if (!response.ok) {
+      const err = new Error(data.message || `Appwrite HTTP ${response.status}`);
+      err.status = response.status;
+      err.type = data.type || null;
+      throw err;
+    }
+
+    return data;
+  };
+
+  const query = (field, value) =>
+    `equal("${field}", ${JSON.stringify([String(value)])})`;
+
+  const listRows = async (queries = []) => {
+    const params = new URLSearchParams();
+
+    queries.forEach(q => params.append("queries[]", q));
+
+    const suffix = params.toString() ? `?${params}` : "";
+
+    return api(
+      `/tablesdb/${DATABASE_ID}/tables/${TABLE_ID}/rows${suffix}`
+    );
+  };
+
   try {
     if (req.method === "OPTIONS") {
       return send({ success: true });
     }
 
+    if (!endpoint || !projectId || !apiKey) {
+      return send({
+        success: false,
+        message: "Appwrite environment variables are missing"
+      }, 500);
+    }
+
     const path = req.path || "/";
-    const query = req.query || {};
+    const queryParams = req.query || {};
+    const body = req.method === "POST" ? (req.bodyJson || {}) : {};
 
-    // CONNECTION AND DATABASE DIAGNOSTIC
+    // CONNECTION TEST
     if (req.method === "GET" && path.endsWith("/ping")) {
-      const endpoint = process.env.APPWRITE_ENDPOINT;
-      const projectId = process.env.APPWRITE_PROJECT_ID;
-      const apiKey = process.env.APPWRITE_API_KEY;
-
-      if (!endpoint || !projectId || !apiKey) {
-        return send({
-          success: false,
-          stage: "configuration",
-          endpointConfigured: Boolean(endpoint),
-          projectIdConfigured: Boolean(projectId),
-          apiKeyConfigured: Boolean(apiKey),
-          message: "One or more environment variables are missing"
-        }, 500);
-      }
-
-      // TEST 1: DIRECT APPWRITE CONNECTION
-      let response;
-
       try {
-        response = await fetch(
-          `${endpoint.replace(/\/$/, "")}/health/version`
-        );
-      } catch (err) {
-        log("DIRECT CONNECTION ERROR: " + (err?.message || "Unknown"));
+        const versionResponse = await fetch(`${endpoint}/health/version`);
+        const version = await versionResponse.json();
 
-        return send({
-          success: false,
-          stage: "direct_connection",
-          errorName: err?.name || "Unknown",
-          message: err?.message || "Connection failed",
-          cause: err?.cause?.message || null
-        }, 502);
-      }
-
-      const responseText = await response.text();
-
-      if (!response.ok) {
-        return send({
-          success: false,
-          stage: "direct_connection",
-          httpStatus: response.status,
-          appwriteResponse: responseText
-        }, 502);
-      }
-
-      // TEST 2: TABLESDB SDK DATABASE READ
-      try {
-        const client = new Client()
-          .setEndpoint(endpoint)
-          .setProject(projectId)
-          .setKey(apiKey);
-
-        const tablesDB = new TablesDB(client);
-
-        const result = await tablesDB.listRows({
-          databaseId: DATABASE_ID,
-          tableId: TABLE_ID,
-          queries: [Query.limit(1)],
-          total: false
-        });
+        const result = await listRows(["limit(1)"]);
 
         return send({
           success: true,
           stage: "database_connection",
           directConnection: "successful",
           databaseConnection: "successful",
-          rowsReturned: result.rows.length,
-          appwriteVersion: responseText
+          rowsReturned: result.rows?.length || 0,
+          appwriteVersion: version.version
         });
-
       } catch (err) {
-        log("DATABASE DIAGNOSTIC ERROR");
-        log("Message: " + (err?.message || "Unknown"));
-        log("Name: " + (err?.name || "Unknown"));
-        log("Cause: " + (err?.cause?.message || "No cause"));
-        log("Stack: " + (err?.stack || "No stack"));
-
         return send({
           success: false,
           stage: "database_connection",
-          directConnection: "successful",
-          errorName: err?.name || "Unknown",
-          message: err?.message || "Database request failed",
-          code: err?.code || null,
-          type: err?.type || null,
-          cause: err?.cause?.message || null
-        }, 200);
+          message: err.message,
+          errorName: err.name,
+          code: err.status || null,
+          type: err.type || null
+        }, 500);
       }
     }
-
-    // APPWRITE SDK CONNECTION
-    const client = new Client()
-      .setEndpoint(process.env.APPWRITE_ENDPOINT)
-      .setProject(process.env.APPWRITE_PROJECT_ID)
-      .setKey(process.env.APPWRITE_API_KEY);
-
-    const tablesDB = new TablesDB(client);
-
-    const body = req.method === "POST"
-      ? (req.bodyJson || {})
-      : {};
 
     // CREATE INVITATION
     if (req.method === "POST" && path.endsWith("/create")) {
@@ -135,7 +118,7 @@ export default async ({ req, res, log, error }) => {
         }, 400);
       }
 
-      const inviteCode = body.inviteCode || ID.unique();
+      const inviteCode = body.inviteCode || crypto.randomUUID();
 
       const invitationData = {
         message: body.message || "",
@@ -143,23 +126,25 @@ export default async ({ req, res, log, error }) => {
         replies: []
       };
 
-      const row = await tablesDB.createRow({
-        databaseId: DATABASE_ID,
-        tableId: TABLE_ID,
-        rowId: ID.unique(),
-        data: {
-          ownerId: String(body.ownerId),
-          title: String(body.title),
-          invitationOwner: String(body.ownerName || ""),
-          ownerPhone: String(body.ownerPhone || ""),
-          inviteCode: String(inviteCode),
-          createdAt: new Date().toISOString(),
-          guestName: "",
-          questions: JSON.stringify(invitationData),
-          answers: "",
-          status: "pending"
+      const row = await api(
+        `/tablesdb/${DATABASE_ID}/tables/${TABLE_ID}/rows`,
+        "POST",
+        {
+          rowId: crypto.randomUUID(),
+          data: {
+            ownerId: String(body.ownerId),
+            title: String(body.title),
+            invitationOwner: String(body.ownerName || ""),
+            ownerPhone: String(body.ownerPhone || ""),
+            inviteCode: String(inviteCode),
+            createdAt: new Date().toISOString(),
+            guestName: "",
+            questions: JSON.stringify(invitationData),
+            answers: "",
+            status: "pending"
+          }
         }
-      });
+      );
 
       return send({
         success: true,
@@ -167,9 +152,9 @@ export default async ({ req, res, log, error }) => {
       });
     }
 
-    // GET INVITATION USING INVITE CODE
+    // GET INVITATION
     if (req.method === "GET" && path.endsWith("/get")) {
-      const inviteCode = query.inviteCode;
+      const inviteCode = queryParams.inviteCode;
 
       if (!inviteCode) {
         return send({
@@ -178,16 +163,12 @@ export default async ({ req, res, log, error }) => {
         }, 400);
       }
 
-      const result = await tablesDB.listRows({
-        databaseId: DATABASE_ID,
-        tableId: TABLE_ID,
-        queries: [
-          Query.equal("inviteCode", String(inviteCode))
-        ],
-        total: false
-      });
+      const result = await listRows([
+        query("inviteCode", inviteCode),
+        "limit(1)"
+      ]);
 
-      if (!result.rows.length) {
+      if (!result.rows?.length) {
         return send({
           success: false,
           message: "Invitation not found"
@@ -199,9 +180,7 @@ export default async ({ req, res, log, error }) => {
       let details = {};
       try {
         details = JSON.parse(row.questions || "{}");
-      } catch {
-        details = {};
-      }
+      } catch {}
 
       return send({
         success: true,
@@ -223,16 +202,12 @@ export default async ({ req, res, log, error }) => {
         }, 400);
       }
 
-      const result = await tablesDB.listRows({
-        databaseId: DATABASE_ID,
-        tableId: TABLE_ID,
-        queries: [
-          Query.equal("inviteCode", String(body.inviteCode))
-        ],
-        total: false
-      });
+      const result = await listRows([
+        query("inviteCode", body.inviteCode),
+        "limit(1)"
+      ]);
 
-      if (!result.rows.length) {
+      if (!result.rows?.length) {
         return send({
           success: false,
           message: "Invitation not found"
@@ -244,9 +219,9 @@ export default async ({ req, res, log, error }) => {
       let details = {};
       try {
         details = JSON.parse(row.questions || "{}");
-      } catch {
-        details = {};
-      }
+      } catch {}
+
+      const confirmedAt = new Date().toISOString();
 
       const replies = Array.isArray(details.replies)
         ? details.replies
@@ -255,23 +230,24 @@ export default async ({ req, res, log, error }) => {
       replies.push({
         guestName: String(body.guestName),
         answers: body.answers || {},
-        confirmedAt: new Date().toISOString()
+        confirmedAt
       });
 
       details.replies = replies;
 
-      const updated = await tablesDB.updateRow({
-        databaseId: DATABASE_ID,
-        tableId: TABLE_ID,
-        rowId: row.$id,
-        data: {
-          guestName: String(body.guestName),
-          questions: JSON.stringify(details),
-          answers: JSON.stringify(body.answers || {}).slice(0, 1000),
-          status: "confirmed",
-          confirmedAt: new Date().toISOString()
+      const updated = await api(
+        `/tablesdb/${DATABASE_ID}/tables/${TABLE_ID}/rows/${encodeURIComponent(row.$id)}`,
+        "PATCH",
+        {
+          data: {
+            guestName: String(body.guestName),
+            questions: JSON.stringify(details),
+            answers: JSON.stringify(body.answers || {}).slice(0, 1000),
+            status: "confirmed",
+            confirmedAt
+          }
         }
-      });
+      );
 
       return send({
         success: true,
@@ -279,9 +255,9 @@ export default async ({ req, res, log, error }) => {
       });
     }
 
-    // LIST INVITATIONS FOR OWNER
+    // LIST OWNER INVITATIONS
     if (req.method === "GET" && path.endsWith("/list")) {
-      const ownerId = query.ownerId;
+      const ownerId = queryParams.ownerId;
 
       if (!ownerId) {
         return send({
@@ -290,19 +266,14 @@ export default async ({ req, res, log, error }) => {
         }, 400);
       }
 
-      const result = await tablesDB.listRows({
-        databaseId: DATABASE_ID,
-        tableId: TABLE_ID,
-        queries: [
-          Query.equal("ownerId", String(ownerId)),
-          Query.limit(100)
-        ],
-        total: false
-      });
+      const result = await listRows([
+        query("ownerId", ownerId),
+        "limit(100)"
+      ]);
 
       return send({
         success: true,
-        invitations: result.rows
+        invitations: result.rows || []
       });
     }
 
@@ -312,28 +283,22 @@ export default async ({ req, res, log, error }) => {
     });
 
   } catch (err) {
-    log("APPWRITE FUNCTION ERROR");
-    log("Message: " + (err?.message || "Unknown error"));
-    log("Name: " + (err?.name || "Unknown"));
-    log("Stack: " + (err?.stack || "No stack available"));
-    log("Cause: " + (err?.cause?.message || "No cause available"));
+    log("FUNCTION ERROR: " + (err.message || "Unknown error"));
 
     error(JSON.stringify({
-      message: err?.message,
-      name: err?.name,
-      code: err?.code,
-      type: err?.type,
-      cause: err?.cause?.message,
-      stack: err?.stack
+      message: err.message,
+      name: err.name,
+      code: err.status || null,
+      type: err.type || null
     }));
 
     return send({
       success: false,
-      message: err?.message || "Something went wrong",
-      errorName: err?.name || "Unknown",
-      code: err?.code || null,
-      type: err?.type || null,
-      cause: err?.cause?.message || null
+      message: err.message || "Something went wrong",
+      errorName: err.name || "Unknown",
+      code: err.status || null,
+      type: err.type || null
     }, 500);
   }
 };
+
